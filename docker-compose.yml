@@ -4,7 +4,7 @@ services:
   # 1. Isolated MySQL Database Container with Persistent Volume Storage
   db:
     image: mysql:8.0
-    container_name: pcdp-mysql
+    container_name: pcdp_mysql
     restart: always
     environment:
       MYSQL_ROOT_PASSWORD: jaison_secure_pass
@@ -25,7 +25,7 @@ services:
     build:
       context: ./server
       dockerfile: Dockerfile
-    container_name: pcdp-backend
+    container_name: pcdp_backend
     restart: always
     ports:
       - "8080:8080"
