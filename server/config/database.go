@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"os"
 
 	"pcdp-server/models"
 
@@ -15,12 +16,19 @@ import (
 
 var DB *gorm.DB
 
+func getEnv(key, fallback string) string {
+	if val := os.Getenv(key); val != "" {
+		return val
+	}
+	return fallback
+}
+
 func ConnectDatabase() {
-	dbUser := "root"
-	dbPass := "jaison"
-	dbHost := "127.0.0.1" // Use 127.0.0.1 for reliable IPv4 TCP connection in Windows
-	dbPort := "3306"
-	dbName := "pcdp_app"
+	dbUser := getEnv("DB_USER", "root")
+	dbPass := getEnv("DB_PASS", "jaison")
+	dbHost := getEnv("DB_HOST", "127.0.0.1")
+	dbPort := getEnv("DB_PORT", "3306")
+	dbName := getEnv("DB_NAME", "pcdp_app")
 
 	// 1. Connect to MySQL server root to create database pcdp_app if not exists
 	rawDSN := fmt.Sprintf("%s:%s@tcp(%s:%s)/?charset=utf8mb4&parseTime=True&loc=Local", dbUser, dbPass, dbHost, dbPort)
