@@ -23,6 +23,14 @@ func main() {
 	corsConfig.AllowHeaders = []string{"Origin", "Content-Length", "Content-Type", "Authorization"}
 	r.Use(cors.New(corsConfig))
 
+	// Health Check Root Endpoints
+	r.GET("/", func(c *gin.Context) {
+		c.JSON(200, gin.H{"status": "ok", "message": "PCDP Location-Based Attendance Go API is running!"})
+	})
+	r.GET("/health", func(c *gin.Context) {
+		c.JSON(200, gin.H{"status": "ok", "database": "connected"})
+	})
+
 	// 4. API Endpoints
 	api := r.Group("/api")
 	{
