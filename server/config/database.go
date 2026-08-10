@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"fmt"
 	"log"
@@ -9,7 +11,7 @@ import (
 
 	"pcdp-server/models"
 
-	_ "github.com/go-sql-driver/mysql"
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -49,49 +51,115 @@ func getEnv(key, fallback string) string {
 	return fallback
 }
 
+func registerTiDBTLS(caPath string, serverName string) error {
+	rootCertPool := x509.NewCertPool()
+	pem, err := os.ReadFile(caPath)
+	if err != nil {
+		pem, err = os.ReadFile("cert/isrgrootx.pem")
+		if err != nil {
+			pem, err = os.ReadFile("server/cert/isrgrootx.pem")
+		}
+	}
+
+	if err != nil {
+		log.Printf("⚠️ WARNING: CA Certificate not found at %s. Falling back to InsecureSkipVerify for TiDB: %v\n", caPath, err)
+		return mysqlDriver.RegisterTLSConfig("tidb", &tls.Config{
+			ServerName:         serverName,
+			InsecureSkipVerify: true,
+		})
+	}
+
+	if !rootCertPool.AppendCertsFromPEM(pem) {
+		log.Println("⚠️ WARNING: Failed to append TiDB CA certificate to pool")
+	}
+
+	log.Println("🔒 SUCCESS: TiDB Cloud Root CA Certificate (isrgrootx.pem) registered successfully!")
+	return mysqlDriver.RegisterTLSConfig("tidb", &tls.Config{
+		RootCAs:            rootCertPool,
+		ServerName:         serverName,
+		InsecureSkipVerify: false,
+	})
+}
+
 func ConnectDatabase() {
 	LoadEnvFile()
-	dbUser := getEnv("DB_USER", "root")
-	dbPass := getEnv("DB_PASS", "jaison")
-	dbHost := getEnv("DB_HOST", "127.0.0.1")
-	dbPort := getEnv("DB_PORT", "3306")
-	dbName := getEnv("DB_NAME", "pcdp_app")
 
-	// 1. Connect to MySQL server root to create database pcdp_app if not exists
-	rawDSN := fmt.Sprintf("%s:%s@tcp(%s:%s)/?charset=utf8mb4&parseTime=True&loc=Local", dbUser, dbPass, dbHost, dbPort)
-	rawDB, err := sql.Open("mysql", rawDSN)
-	if err != nil {
-		// Fallback to localhost if 127.0.0.1 failed
-		dbHost = "localhost"
-		rawDSN = fmt.Sprintf("%s:%s@tcp(%s:%s)/?charset=utf8mb4&parseTime=True&loc=Local", dbUser, dbPass, dbHost, dbPort)
-		rawDB, err = sql.Open("mysql", rawDSN)
-	}
+	isProd := strings.ToLower(getEnv("PRODUCTION", "false")) == "true"
 
-	if err == nil && rawDB != nil {
-		_, createErr := rawDB.Exec(fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s`;", dbName))
-		if createErr != nil {
-			log.Printf("Create DB error: %v\n", createErr)
-		} else {
-			log.Printf("Verified MySQL database `%s` exists.\n", dbName)
+	var dsn string
+	var dbHost, dbPort, dbName string
+
+	if isProd {
+		dbUser := getEnv("TIDB_USER", "4ENAGBFWDBeQEE5.root")
+		dbPass := getEnv("TIDB_PASS", "s9juyPZyMPkQkink")
+		dbHost = getEnv("TIDB_HOST", "gateway01.ap-northeast-1.prod.aws.tidbcloud.com")
+		dbPort = getEnv("TIDB_PORT", "4000")
+		dbName = getEnv("TIDB_NAME", "pcdp_app")
+		caPath := getEnv("TIDB_CA_PATH", "cert/isrgrootx.pem")
+
+		_ = registerTiDBTLS(caPath, dbHost)
+
+		log.Printf("🚀 PRODUCTION MODE DETECTED: Connecting to TiDB Cloud Serverless (%s:%s)...\n", dbHost, dbPort)
+
+		// 1. Create database if not exists
+		rawDSN := fmt.Sprintf("%s:%s@tcp(%s:%s)/?charset=utf8mb4&parseTime=True&loc=Local&tls=tidb", dbUser, dbPass, dbHost, dbPort)
+		rawDB, err := sql.Open("mysql", rawDSN)
+		if err == nil && rawDB != nil {
+			_, createErr := rawDB.Exec(fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s`;", dbName))
+			if createErr != nil {
+				log.Printf("Note on TiDB DB create: %v\n", createErr)
+			} else {
+				log.Printf("Verified TiDB database `%s` exists.\n", dbName)
+			}
+			_ = rawDB.Close()
 		}
-		_ = rawDB.Close()
+
+		// 2. DSN for TiDB with TLS
+		dsn = fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=utf8mb4&parseTime=True&loc=Local&tls=tidb", dbUser, dbPass, dbHost, dbPort, dbName)
+	} else {
+		dbUser := getEnv("DB_USER", "root")
+		dbPass := getEnv("DB_PASS", "jaison")
+		dbHost = getEnv("DB_HOST", "127.0.0.1")
+		dbPort = getEnv("DB_PORT", "3306")
+		dbName = getEnv("DB_NAME", "pcdp_app")
+
+		log.Printf("💻 LOCAL MODE: Connecting to MySQL at %s:%s...\n", dbHost, dbPort)
+
+		// 1. Connect to MySQL server root to create database pcdp_app if not exists
+		rawDSN := fmt.Sprintf("%s:%s@tcp(%s:%s)/?charset=utf8mb4&parseTime=True&loc=Local", dbUser, dbPass, dbHost, dbPort)
+		rawDB, err := sql.Open("mysql", rawDSN)
+		if err != nil {
+			dbHost = "localhost"
+			rawDSN = fmt.Sprintf("%s:%s@tcp(%s:%s)/?charset=utf8mb4&parseTime=True&loc=Local", dbUser, dbPass, dbHost, dbPort)
+			rawDB, err = sql.Open("mysql", rawDSN)
+		}
+
+		if err == nil && rawDB != nil {
+			_, createErr := rawDB.Exec(fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s`;", dbName))
+			if createErr != nil {
+				log.Printf("Create DB error: %v\n", createErr)
+			} else {
+				log.Printf("Verified MySQL database `%s` exists.\n", dbName)
+			}
+			_ = rawDB.Close()
+		}
+
+		dsn = fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=utf8mb4&parseTime=True&loc=Local", dbUser, dbPass, dbHost, dbPort, dbName)
 	}
 
-	// 2. Connect to pcdp_app database via GORM
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=utf8mb4&parseTime=True&loc=Local", dbUser, dbPass, dbHost, dbPort, dbName)
+	// Connect database via GORM
 	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Info), // Log SQL queries for debugging
+		Logger: logger.Default.LogMode(logger.Info),
 	})
 
 	if err != nil {
-		log.Printf("CRITICAL ERROR: Failed to connect to MySQL database at %s:%s - %v\n", dbHost, dbPort, err)
-		log.Println("Please verify MySQL is running on port 3306 with password 'jaison'")
+		log.Printf("CRITICAL ERROR: Failed to connect to database at %s:%s - %v\n", dbHost, dbPort, err)
 		return
 	}
 
-	log.Println("🔥 SUCCESS: Connected to MySQL database `" + dbName + "` via GORM!")
+	log.Println("🔥 SUCCESS: Connected to database `" + dbName + "` via GORM!")
 
-	// 3. Auto Migrate Models in MySQL
+	// Auto Migrate Models
 	err = db.AutoMigrate(
 		&models.User{},
 		&models.FacultyStudentMapping{},
@@ -106,7 +174,7 @@ func ConnectDatabase() {
 	if err != nil {
 		log.Printf("AutoMigrate Error: %v\n", err)
 	} else {
-		log.Println("🔥 MySQL Tables (`users`, `faculty_student_mappings`, `venues`, `courses`, `notifications`, `otps`, `otp_mappings`, `audit_logs`, `http_logs`) migrated successfully!")
+		log.Println("🔥 Database Tables (`users`, `faculty_student_mappings`, `venues`, `courses`, `notifications`, `otps`, `otp_mappings`, `audit_logs`, `http_logs`) migrated successfully!")
 	}
 
 	// Drop removed fields (code, building) from venues table if present from previous migrations
@@ -119,7 +187,7 @@ func ConnectDatabase() {
 
 	DB = db
 
-	// 4. Seed initial default users & mappings in MySQL
+	// Seed initial default users, courses, & mappings
 	SeedInitialData()
 }
 
@@ -169,7 +237,7 @@ func SeedInitialData() {
 			if createErr := DB.Create(&tu).Error; createErr != nil {
 				log.Printf("Failed to seed user %s: %v\n", tu.Email, createErr)
 			} else {
-				log.Printf("🔥 SUCCESS: Seeded user %s (%s) into MySQL!\n", tu.Email, tu.Role)
+				log.Printf("🔥 SUCCESS: Seeded user %s (%s) into database!\n", tu.Email, tu.Role)
 			}
 		} else {
 			DB.Model(&existing).Updates(map[string]interface{}{
@@ -177,7 +245,7 @@ func SeedInitialData() {
 				"role":     tu.Role,
 				"name":     tu.Name,
 			})
-			log.Printf("🔥 SUCCESS: Updated user %s (%s) in MySQL!\n", tu.Email, tu.Role)
+			log.Printf("🔥 SUCCESS: Updated user %s (%s) in database!\n", tu.Email, tu.Role)
 		}
 	}
 
@@ -194,6 +262,6 @@ func SeedInitialData() {
 		for _, c := range initialCourses {
 			_ = DB.Create(&c)
 		}
-		log.Println("🔥 SUCCESS: Seeded initial courses into MySQL table `courses`!")
+		log.Println("🔥 SUCCESS: Seeded initial courses into database table `courses`!")
 	}
 }
