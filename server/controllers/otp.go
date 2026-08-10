@@ -12,6 +12,7 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -23,14 +24,19 @@ import (
 )
 
 var (
-	otpSharedKey = "pcdp-otp-v1-demo-key"
-
 	inMemOTPs        = []models.OTP{}
 	inMemOTPMappings = []models.OTPMapping{}
 )
 
+func getOTPSecretKey() string {
+	if key := os.Getenv("PCDP_SECRET_KEY"); key != "" {
+		return key
+	}
+	return "bitsathy-pcdp-secret-key-2026-master"
+}
+
 func deriveOTPKey() []byte {
-	sum := sha256.Sum256([]byte(otpSharedKey))
+	sum := sha256.Sum256([]byte(getOTPSecretKey()))
 	return sum[:]
 }
 
@@ -305,6 +311,8 @@ func VerifyOTP(c *gin.Context) {
 			})
 			return
 		}
+
+		log.Printf("🔐 OTP DECRYPTED (Key: %s): %s -> %s\n", getOTPSecretKey(), req.OTPCode, incomingOTP)
 
 		var otp models.OTP
 		err = config.DB.Where("otp_code = ? AND is_active = ? AND expiry_time > ?", incomingOTP, true, now).First(&otp).Error

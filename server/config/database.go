@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 
 	"pcdp-server/models"
 
@@ -16,6 +17,31 @@ import (
 
 var DB *gorm.DB
 
+func LoadEnvFile() {
+	buf, err := os.ReadFile(".env")
+	if err != nil {
+		buf, err = os.ReadFile("../.env")
+	}
+	if err == nil {
+		lines := strings.Split(string(buf), "\n")
+		for _, line := range lines {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			parts := strings.SplitN(line, "=", 2)
+			if len(parts) == 2 {
+				key := strings.TrimSpace(parts[0])
+				val := strings.TrimSpace(parts[1])
+				val = strings.Trim(val, `"'`)
+				if os.Getenv(key) == "" {
+					_ = os.Setenv(key, val)
+				}
+			}
+		}
+	}
+}
+
 func getEnv(key, fallback string) string {
 	if val := os.Getenv(key); val != "" {
 		return val
@@ -24,6 +50,7 @@ func getEnv(key, fallback string) string {
 }
 
 func ConnectDatabase() {
+	LoadEnvFile()
 	dbUser := getEnv("DB_USER", "root")
 	dbPass := getEnv("DB_PASS", "jaison")
 	dbHost := getEnv("DB_HOST", "127.0.0.1")
