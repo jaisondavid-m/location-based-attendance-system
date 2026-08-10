@@ -68,13 +68,26 @@ func ConnectDatabase() {
 	err = db.AutoMigrate(
 		&models.User{},
 		&models.FacultyStudentMapping{},
+		&models.Venue{},
+		&models.Course{},
+		&models.Notification{},
 		&models.OTP{},
 		&models.OTPMapping{},
+		&models.AuditLog{},
+		&models.HTTPLog{},
 	)
 	if err != nil {
 		log.Printf("AutoMigrate Error: %v\n", err)
 	} else {
-		log.Println("🔥 MySQL Tables (`users`, `faculty_student_mappings`, `otps`, `otp_mappings`) migrated successfully!")
+		log.Println("🔥 MySQL Tables (`users`, `faculty_student_mappings`, `venues`, `courses`, `notifications`, `otps`, `otp_mappings`, `audit_logs`, `http_logs`) migrated successfully!")
+	}
+
+	// Drop removed fields (code, building) from venues table if present from previous migrations
+	if db.Migrator().HasColumn("venues", "code") {
+		_ = db.Migrator().DropColumn("venues", "code")
+	}
+	if db.Migrator().HasColumn("venues", "building") {
+		_ = db.Migrator().DropColumn("venues", "building")
 	}
 
 	DB = db
@@ -88,43 +101,72 @@ func SeedInitialData() {
 		return
 	}
 
-	var userCount int64
-	DB.Model(&models.User{}).Count(&userCount)
-	if userCount == 0 {
-		log.Println("Seeding 1 Admin, 1 Faculty, and 1 Student into MySQL database `pcdp_app`...")
-		users := []models.User{
-			{
-				Name:       "System Admin",
-				Email:      "admin@university.edu",
-				Password:   "admin123",
-				Role:       "admin",
-				Department: "Administration",
-				UserCode:   "ADM-001",
-			},
-			{
-				Name:       "Prof. Sarah Jenkins",
-				Email:      "sarah.j@university.edu",
-				Password:   "faculty123",
-				Role:       "faculty",
-				Department: "Computer Science",
-				UserCode:   "FAC-101",
-			},
-			{
-				Name:       "Alex Johnson",
-				Email:      "alex.j@student.edu",
-				Password:   "student123",
-				Role:       "student",
-				Department: "Computer Science",
-				UserCode:   "STU-2024-001",
-			},
-		}
+	targetUsers := []models.User{
+		{
+			Name:       "System Admin",
+			Email:      "admin@bitsathy.ac.in",
+			Password:   "password",
+			Role:       "admin",
+			Department: "Administration",
+			UserCode:   "ADM-001",
+		},
+		{
+			Name:       "Dr. Ashokan",
+			Email:      "ashokan@bitsathy.ac.in",
+			Password:   "password",
+			Role:       "faculty",
+			Department: "Computer Science",
+			UserCode:   "FAC-101",
+		},
+		{
+			Name:       "Jaison David M",
+			Email:      "jaisondavidm.cs25@bitsathy.ac.in",
+			Password:   "password",
+			Role:       "student",
+			Department: "Computer Science",
+			UserCode:   "STU-2024-001",
+		},
+	}
 
-		for _, u := range users {
-			res := DB.Create(&u)
-			if res.Error != nil {
-				log.Printf("Failed to seed user %s: %v\n", u.Email, res.Error)
+	// Remove any old non-matching dummy users
+	DB.Where("email NOT IN ?", []string{
+		"admin@bitsathy.ac.in",
+		"ashokan@bitsathy.ac.in",
+		"jaisondavidm.cs25@bitsathy.ac.in",
+	}).Delete(&models.User{})
+
+	for _, tu := range targetUsers {
+		var existing models.User
+		err := DB.Where("email = ?", tu.Email).First(&existing).Error
+		if err != nil {
+			if createErr := DB.Create(&tu).Error; createErr != nil {
+				log.Printf("Failed to seed user %s: %v\n", tu.Email, createErr)
+			} else {
+				log.Printf("🔥 SUCCESS: Seeded user %s (%s) into MySQL!\n", tu.Email, tu.Role)
 			}
+		} else {
+			DB.Model(&existing).Updates(map[string]interface{}{
+				"password": tu.Password,
+				"role":     tu.Role,
+				"name":     tu.Name,
+			})
+			log.Printf("🔥 SUCCESS: Updated user %s (%s) in MySQL!\n", tu.Email, tu.Role)
 		}
-		log.Println("Seeded default 3 users into MySQL successfully!")
+	}
+
+	// Seed initial courses if courses table is empty
+	var courseCount int64
+	DB.Model(&models.Course{}).Count(&courseCount)
+	if courseCount == 0 {
+		initialCourses := []models.Course{
+			{CourseCode: "CS101", CourseName: "Data Structures & Algorithms", Department: "Computer Science"},
+			{CourseCode: "CS102", CourseName: "Database Management Systems", Department: "Computer Science"},
+			{CourseCode: "CS103", CourseName: "Web Technology & Geofencing", Department: "Computer Science"},
+			{CourseCode: "EC201", CourseName: "Digital Signal Processing", Department: "Electronics"},
+		}
+		for _, c := range initialCourses {
+			_ = DB.Create(&c)
+		}
+		log.Println("🔥 SUCCESS: Seeded initial courses into MySQL table `courses`!")
 	}
 }

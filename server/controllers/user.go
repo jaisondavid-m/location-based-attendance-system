@@ -11,48 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-var inMemUsers = []models.User{
-	{
-		ID:         1,
-		Name:       "System Admin",
-		Email:      "admin@university.edu",
-		Role:       "admin",
-		Department: "Administration",
-		UserCode:   "ADM-001",
-	},
-	{
-		ID:         2,
-		Name:       "Prof. Sarah Jenkins",
-		Email:      "sarah.j@university.edu",
-		Role:       "faculty",
-		Department: "Computer Science",
-		UserCode:   "FAC-101",
-	},
-	{
-		ID:         3,
-		Name:       "Dr. Michael Chen",
-		Email:      "m.chen@university.edu",
-		Role:       "faculty",
-		Department: "Mathematics",
-		UserCode:   "FAC-102",
-	},
-	{
-		ID:         4,
-		Name:       "Alex Johnson",
-		Email:      "alex.j@student.edu",
-		Role:       "student",
-		Department: "Computer Science",
-		UserCode:   "STU-2024-001",
-	},
-	{
-		ID:         5,
-		Name:       "Emily Davis",
-		Email:      "emily.d@student.edu",
-		Role:       "student",
-		Department: "Computer Science",
-		UserCode:   "STU-2024-002",
-	},
-}
+var inMemUsers = []models.User{}
 
 // Admin: Create new Student or Faculty user in MySQL
 func CreateUser(c *gin.Context) {

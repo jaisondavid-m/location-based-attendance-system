@@ -1,11 +1,19 @@
 package controllers
 
 import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	crand "crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
+	"io"
 	"log"
 	"math/rand"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"pcdp-server/config"
@@ -15,38 +23,144 @@ import (
 )
 
 var (
-	inMemOTPs = []models.OTP{
-		{
-			ID:            101,
-			FacultyID:     2,
-			FacultyName:   "Prof. Sarah Jenkins",
-			SessionNumber: 1,
-			CourseCode:    "CS101",
-			CourseName:    "Data Structures & Algorithms",
-			OTPCode:       "849201",
-			ExpiryTime:    time.Now().Add(7 * time.Second),
-			IsActive:      true,
-			CreatedAt:     time.Now(),
-		},
-	}
-	inMemOTPMappings = []models.OTPMapping{
-		{
-			ID:            1,
-			OTPID:         101,
-			FacultyID:     2,
-			FacultyName:   "Prof. Sarah Jenkins",
-			StudentID:     4,
-			StudentName:   "Alex Johnson",
-			SessionNumber: 1,
-			CourseCode:    "CS101",
-			CourseName:    "Data Structures & Algorithms",
-			OTPCode:       "849201",
-			Status:        "VERIFIED",
-			CreatedAt:     time.Now().Add(-1 * time.Hour),
-			VerifiedAt:    time.Now().Add(-55 * time.Minute),
-		},
-	}
+	otpSharedKey = "pcdp-otp-v1-demo-key"
+
+	inMemOTPs        = []models.OTP{}
+	inMemOTPMappings = []models.OTPMapping{}
 )
+
+func deriveOTPKey() []byte {
+	sum := sha256.Sum256([]byte(otpSharedKey))
+	return sum[:]
+}
+
+func encryptOTPValue(plain string) (string, error) {
+	block, err := aes.NewCipher(deriveOTPKey())
+	if err != nil {
+		return "", err
+	}
+
+	iv := make([]byte, aes.BlockSize)
+	if _, err := io.ReadFull(crand.Reader, iv); err != nil {
+		return "", err
+	}
+
+	padding := aes.BlockSize - (len(plain) % aes.BlockSize)
+	if padding == 0 {
+		padding = aes.BlockSize
+	}
+	padded := append([]byte(plain), bytes.Repeat([]byte{byte(padding)}, padding)...)
+	cipherText := make([]byte, len(padded))
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(cipherText, padded)
+
+	return "enc:" + base64.StdEncoding.EncodeToString(iv) + ":" + base64.StdEncoding.EncodeToString(cipherText), nil
+}
+
+func decryptOTPValue(value string) (string, error) {
+	if !strings.HasPrefix(value, "enc:") {
+		return value, nil
+	}
+
+	parts := strings.SplitN(strings.TrimPrefix(value, "enc:"), ":", 2)
+	if len(parts) != 2 {
+		return "", fmt.Errorf("invalid encrypted otp payload")
+	}
+
+	iv, err := base64.StdEncoding.DecodeString(parts[0])
+	if err != nil {
+		return "", err
+	}
+	cipherBytes, err := base64.StdEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", err
+	}
+	if len(iv) != aes.BlockSize || len(cipherBytes)%aes.BlockSize != 0 {
+		return "", fmt.Errorf("invalid encrypted otp payload")
+	}
+
+	block, err := aes.NewCipher(deriveOTPKey())
+	if err != nil {
+		return "", err
+	}
+
+	plain := make([]byte, len(cipherBytes))
+	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, cipherBytes)
+	if len(plain) == 0 {
+		return "", fmt.Errorf("invalid encrypted otp payload")
+	}
+	padding := int(plain[len(plain)-1])
+	if padding == 0 || padding > len(plain) {
+		return "", fmt.Errorf("invalid encrypted otp payload")
+	}
+	for i := len(plain) - padding; i < len(plain); i++ {
+		if int(plain[i]) != padding {
+			return "", fmt.Errorf("invalid encrypted otp payload")
+		}
+	}
+
+	return string(plain[:len(plain)-padding]), nil
+}
+
+func isPointInVenue(point models.GeoPoint, corners models.VenueCorners) bool {
+	polygon := []models.GeoPoint{
+		corners.Corner1,
+		corners.Corner2,
+		corners.Corner3,
+		corners.Corner4,
+	}
+
+	x := point.Lat
+	y := point.Lng
+	inside := false
+
+	for i, j := 0, len(polygon)-1; i < len(polygon); j, i = i, i+1 {
+		xi := polygon[i].Lat
+		yi := polygon[i].Lng
+		xj := polygon[j].Lat
+		yj := polygon[j].Lng
+
+		intersect := ((yi > y) != (yj > y)) && (x < (xj-xi)*(y-yi)/(yj-yi)+xi)
+		if intersect {
+			inside = !inside
+		}
+	}
+
+	if !inside {
+		lats := []float64{corners.Corner1.Lat, corners.Corner2.Lat, corners.Corner3.Lat, corners.Corner4.Lat}
+		lngs := []float64{corners.Corner1.Lng, corners.Corner2.Lng, corners.Corner3.Lng, corners.Corner4.Lng}
+		buffer25m := 0.000225
+		minLat := lats[0]
+		maxLat := lats[0]
+		minLng := lngs[0]
+		maxLng := lngs[0]
+
+		for i := 1; i < len(lats); i++ {
+			if lats[i] < minLat {
+				minLat = lats[i]
+			}
+			if lats[i] > maxLat {
+				maxLat = lats[i]
+			}
+			if lngs[i] < minLng {
+				minLng = lngs[i]
+			}
+			if lngs[i] > maxLng {
+				maxLng = lngs[i]
+			}
+		}
+
+		minLat -= buffer25m
+		maxLat += buffer25m
+		minLng -= buffer25m
+		maxLng += buffer25m
+
+		if x >= minLat && x <= maxLat && y >= minLng && y <= maxLng {
+			inside = true
+		}
+	}
+
+	return inside
+}
 
 func generateRandom6Digit() string {
 	r := rand.New(rand.NewSource(time.Now().UnixNano()))
@@ -111,16 +225,24 @@ func GenerateOTP(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store OTP in database: " + err.Error()})
 			return
 		}
+		LogAudit(c, "OTP_GENERATED", "faculty", otp.FacultyName, otp.FacultyID, "SUCCESS", fmt.Sprintf("Generated 7s OTP %s for %s Session %d", otp.OTPCode, otp.CourseCode, otp.SessionNumber))
 		log.Printf("🔥 SUCCESS: Generated 7-second OTP %s (Session %d) stored in MySQL!\n", otp.OTPCode, otp.SessionNumber)
 	} else {
 		otp.ID = uint(len(inMemOTPs) + 1)
 		inMemOTPs = append(inMemOTPs, otp)
 	}
 
+	responseOTP := otp
+	if encryptedOTP, err := encryptOTPValue(otp.OTPCode); err == nil {
+		responseOTP.OTPCode = encryptedOTP
+	} else {
+		log.Printf("WARN: Failed to encrypt OTP for response: %v\n", err)
+	}
+
 	c.JSON(http.StatusCreated, gin.H{
 		"success": true,
 		"message": fmt.Sprintf("OTP Generated for Session %d (Valid for 7 seconds)", sessionNum),
-		"otp":     otp,
+		"otp":     responseOTP,
 	})
 }
 
@@ -155,6 +277,11 @@ func GetFacultyOTPs(c *gin.Context) {
 
 // Student: Enter 6-digit OTP to verify attendance (Staff selects session)
 func VerifyOTP(c *gin.Context) {
+	if config.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Database connection is required for verification"})
+		return
+	}
+
 	var req models.VerifyOTPRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
@@ -170,9 +297,19 @@ func VerifyOTP(c *gin.Context) {
 
 	if config.DB != nil {
 		// 1. Find matching active OTP that hasn't passed its 7-second expiry
-		var otp models.OTP
-		err := config.DB.Where("otp_code = ? AND is_active = ? AND expiry_time > ?", req.OTPCode, true, now).First(&otp).Error
+		incomingOTP, err := decryptOTPValue(req.OTPCode)
 		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"message": "Invalid OTP payload. Please regenerate and try again.",
+			})
+			return
+		}
+
+		var otp models.OTP
+		err = config.DB.Where("otp_code = ? AND is_active = ? AND expiry_time > ?", incomingOTP, true, now).First(&otp).Error
+		if err != nil {
+			LogAudit(c, "OTP_VERIFY_FAILED", "student", studentName, req.StudentID, "FAILED", "OTP code expired (7s limit) or invalid")
 			c.JSON(http.StatusBadRequest, gin.H{
 				"success": false,
 				"message": "OTP code has expired (7s limit) or is invalid. Please ask staff to regenerate.",
@@ -182,6 +319,16 @@ func VerifyOTP(c *gin.Context) {
 
 		// 2. ENFORCE ADMIN FACULTY-STUDENT MAPPING: Check if student is mapped to staff by Admin
 		var mappingCount int64
+		var mapping models.FacultyStudentMapping
+		if err := config.DB.Where("student_id = ? AND faculty_id = ?", req.StudentID, otp.FacultyID).First(&mapping).Error; err != nil {
+			LogAudit(c, "OTP_VERIFY_FAILED", "student", studentName, req.StudentID, "FAILED", fmt.Sprintf("Student not mapped to faculty %s", otp.FacultyName))
+			c.JSON(http.StatusForbidden, gin.H{
+				"success": false,
+				"message": fmt.Sprintf("Access Denied: You are NOT mapped to %s by Admin.", otp.FacultyName),
+			})
+			return
+		}
+
 		config.DB.Model(&models.FacultyStudentMapping{}).
 			Where("student_id = ? AND faculty_id = ?", req.StudentID, otp.FacultyID).
 			Count(&mappingCount)
@@ -190,6 +337,40 @@ func VerifyOTP(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{
 				"success": false,
 				"message": fmt.Sprintf("Access Denied: You are NOT mapped to %s by Admin.", otp.FacultyName),
+			})
+			return
+		}
+
+		if req.StudentLocation == nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"message": "Student GPS location is required for venue verification.",
+			})
+			return
+		}
+
+		if mapping.VenueID == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"message": "No venue is mapped to this student. Ask Admin to assign a venue first.",
+			})
+			return
+		}
+
+		var venue models.Venue
+		if err := config.DB.First(&venue, mapping.VenueID).Error; err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"message": "Mapped venue not found in database. Please contact Admin.",
+			})
+			return
+		}
+
+		if !isPointInVenue(*req.StudentLocation, venue.Corners) {
+			LogAudit(c, "OTP_VERIFY_FAILED", "student", studentName, req.StudentID, "FAILED", fmt.Sprintf("Geofence Violation: Outside venue %s", venue.Name))
+			c.JSON(http.StatusForbidden, gin.H{
+				"success": false,
+				"message": fmt.Sprintf("Geofence Violation: You are outside the assigned venue \"%s\".", venue.Name),
 			})
 			return
 		}
@@ -204,7 +385,9 @@ func VerifyOTP(c *gin.Context) {
 			SessionNumber: otp.SessionNumber,
 			CourseCode:    otp.CourseCode,
 			CourseName:    otp.CourseName,
-			OTPCode:       otp.OTPCode,
+			OTPCode:       incomingOTP,
+			VenueID:       venue.ID,
+			VenueName:     venue.Name,
 			Status:        "VERIFIED",
 			CreatedAt:     otp.CreatedAt,
 			VerifiedAt:    now,
@@ -215,6 +398,7 @@ func VerifyOTP(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store attendance in database"})
 			return
 		}
+		LogAudit(c, "OTP_VERIFIED", "student", studentName, req.StudentID, "SUCCESS", fmt.Sprintf("Attendance verified for Session %d (%s) inside venue %s", otp.SessionNumber, otp.CourseCode, venue.Name))
 		log.Printf("🔥 SUCCESS: Attendance logged for Student %s in Session %d!\n", studentName, otp.SessionNumber)
 
 		c.JSON(http.StatusOK, gin.H{
@@ -225,27 +409,9 @@ func VerifyOTP(c *gin.Context) {
 		return
 	}
 
-	// Fallback logic
-	attendance := models.OTPMapping{
-		ID:            uint(len(inMemOTPMappings) + 1),
-		FacultyID:     2,
-		FacultyName:   "Prof. Sarah Jenkins",
-		StudentID:     req.StudentID,
-		StudentName:   studentName,
-		SessionNumber: req.SessionNumber,
-		CourseCode:    "CS101",
-		CourseName:    "Data Structures",
-		OTPCode:       req.OTPCode,
-		Status:        "VERIFIED",
-		CreatedAt:     now,
-		VerifiedAt:    now,
-	}
-	inMemOTPMappings = append(inMemOTPMappings, attendance)
-
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "Attendance Verified!",
-		"mapping": attendance,
+	c.JSON(http.StatusServiceUnavailable, gin.H{
+		"success": false,
+		"message": "Database connection is required for verification.",
 	})
 }
 

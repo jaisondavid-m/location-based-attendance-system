@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -12,46 +13,27 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-var inMemFacultyStudentMappings = []models.FacultyStudentMapping{
-	{
-		ID:          1,
-		FacultyID:   2,
-		FacultyName: "Prof. Sarah Jenkins",
-		StudentID:   4,
-		StudentName: "Alex Johnson",
-		SubjectName: "Data Structures (CS101)",
-		CreatedAt:   time.Now(),
-	},
-	{
-		ID:          2,
-		FacultyID:   2,
-		FacultyName: "Prof. Sarah Jenkins",
-		StudentID:   5,
-		StudentName: "Emily Davis",
-		SubjectName: "Data Structures (CS101)",
-		CreatedAt:   time.Now(),
-	},
-	{
-		ID:          3,
-		FacultyID:   3,
-		FacultyName: "Dr. Michael Chen",
-		StudentID:   5,
-		StudentName: "Emily Davis",
-		SubjectName: "Linear Algebra (MATH301)",
-		CreatedAt:   time.Now(),
-	},
-}
-
 // Admin: Create Faculty-Student Mapping in MySQL
 func CreateFacultyStudentMapping(c *gin.Context) {
+	if config.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Database connection is required for mappings"})
+		return
+	}
+
 	var req models.CreateFacultyStudentMappingRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid mapping payload"})
 		return
 	}
 
-	if req.FacultyID == 0 || req.StudentID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "FacultyID and StudentID are required"})
+	if req.FacultyID == 0 || req.StudentID == 0 || req.VenueID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "FacultyID, StudentID and VenueID are required"})
+		return
+	}
+
+	var venue models.Venue
+	if err := config.DB.First(&venue, req.VenueID).Error; err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Selected venue does not exist"})
 		return
 	}
 
@@ -61,20 +43,18 @@ func CreateFacultyStudentMapping(c *gin.Context) {
 		StudentID:   req.StudentID,
 		StudentName: req.StudentName,
 		SubjectName: req.SubjectName,
+		VenueID:     venue.ID,
+		VenueName:   venue.Name,
 		CreatedAt:   time.Now(),
 	}
 
-	if config.DB != nil {
-		if err := config.DB.Create(&mapping).Error; err != nil {
-			log.Printf("ERROR: Failed to insert mapping into MySQL: %v\n", err)
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store mapping in MySQL: " + err.Error()})
-			return
-		}
-		log.Printf("🔥 SUCCESS: Faculty-Student Mapping (ID: %d) stored in MySQL database!\n", mapping.ID)
-	} else {
-		mapping.ID = uint(len(inMemFacultyStudentMappings) + 1)
-		inMemFacultyStudentMappings = append(inMemFacultyStudentMappings, mapping)
+	if err := config.DB.Create(&mapping).Error; err != nil {
+		log.Printf("ERROR: Failed to insert mapping into MySQL: %v\n", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store mapping in MySQL: " + err.Error()})
+		return
 	}
+	LogAudit(c, "MAPPING_CREATED", "admin", "System Admin", 1, "SUCCESS", fmt.Sprintf("Mapped faculty '%s' to student '%s' for subject '%s' in venue '%s'", mapping.FacultyName, mapping.StudentName, mapping.SubjectName, mapping.VenueName))
+	log.Printf("🔥 SUCCESS: Faculty-Student Mapping (ID: %d) stored in MySQL database!\n", mapping.ID)
 
 	c.JSON(http.StatusCreated, gin.H{
 		"success": true,
@@ -85,30 +65,36 @@ func CreateFacultyStudentMapping(c *gin.Context) {
 
 // Admin / App: Get Faculty-Student Mappings from MySQL
 func GetFacultyStudentMappings(c *gin.Context) {
-	facultyIDStr := c.Query("facultyId")
-	studentIDStr := c.Query("studentId")
-
-	if config.DB != nil {
-		var mappings []models.FacultyStudentMapping
-		query := config.DB.Order("id desc")
-		if facultyIDStr != "" {
-			fID, _ := strconv.Atoi(facultyIDStr)
-			query = query.Where("faculty_id = ?", fID)
-		}
-		if studentIDStr != "" {
-			sID, _ := strconv.Atoi(studentIDStr)
-			query = query.Where("student_id = ?", sID)
-		}
-		query.Find(&mappings)
-		c.JSON(http.StatusOK, mappings)
+	if config.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Database connection is required for mappings"})
 		return
 	}
 
-	c.JSON(http.StatusOK, inMemFacultyStudentMappings)
+	facultyIDStr := c.Query("facultyId")
+	studentIDStr := c.Query("studentId")
+
+	var mappings []models.FacultyStudentMapping
+	query := config.DB.Order("id desc")
+	if facultyIDStr != "" {
+		fID, _ := strconv.Atoi(facultyIDStr)
+		query = query.Where("faculty_id = ?", fID)
+	}
+	if studentIDStr != "" {
+		sID, _ := strconv.Atoi(studentIDStr)
+		query = query.Where("student_id = ?", sID)
+	}
+	query.Find(&mappings)
+	c.JSON(http.StatusOK, mappings)
+
 }
 
 // Admin: Delete Faculty-Student Mapping in MySQL
 func DeleteFacultyStudentMapping(c *gin.Context) {
+	if config.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Database connection is required for mappings"})
+		return
+	}
+
 	idStr := c.Param("id")
 	id, err := strconv.Atoi(idStr)
 	if err != nil {
@@ -116,20 +102,12 @@ func DeleteFacultyStudentMapping(c *gin.Context) {
 		return
 	}
 
-	if config.DB != nil {
-		res := config.DB.Delete(&models.FacultyStudentMapping{}, id)
-		if res.Error != nil {
-			log.Printf("ERROR deleting mapping from MySQL: %v\n", res.Error)
-		} else {
-			log.Printf("🔥 SUCCESS: Deleted mapping ID %d from MySQL database\n", id)
-		}
+	res := config.DB.Delete(&models.FacultyStudentMapping{}, id)
+	if res.Error != nil {
+		log.Printf("ERROR deleting mapping from MySQL: %v\n", res.Error)
 	} else {
-		for i, m := range inMemFacultyStudentMappings {
-			if m.ID == uint(id) {
-				inMemFacultyStudentMappings = append(inMemFacultyStudentMappings[:i], inMemFacultyStudentMappings[i+1:]...)
-				break
-			}
-		}
+		LogAudit(c, "MAPPING_DELETED", "admin", "System Admin", 1, "SUCCESS", fmt.Sprintf("Deleted faculty-student mapping ID %d", id))
+		log.Printf("🔥 SUCCESS: Deleted mapping ID %d from MySQL database\n", id)
 	}
 
 	c.JSON(http.StatusOK, gin.H{

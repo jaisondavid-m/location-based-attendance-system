@@ -16,50 +16,32 @@ func Login(c *gin.Context) {
 		return
 	}
 
+	if config.DB == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Database connection unavailable"})
+		return
+	}
+
 	var user models.User
-
-	// Check DB if DB is available
-	if config.DB != nil {
-		err := config.DB.Where("email = ? AND role = ?", req.Email, req.Role).First(&user).Error
-		if err == nil {
-			// If password matches or standard check
-			if user.Password == "" || user.Password == req.Password {
-				user.Password = "" // Hide password in response
-				c.JSON(http.StatusOK, models.LoginResponse{
-					Success: true,
-					Message: "Login successful",
-					User:    &user,
-				})
-				return
-			}
-		}
+	err := config.DB.Where("LOWER(email) = LOWER(?) AND role = ?", req.Email, req.Role).First(&user).Error
+	if err != nil {
+		LogAudit(c, "USER_LOGIN_FAILED", req.Role, req.Email, 0, "FAILED", "Invalid email, role, or user not found")
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid email, role, or user not found"})
+		return
 	}
 
-	// Fallback/Demo user matching if user is logging in with standard demo emails or default credentials
-	demoUser := models.User{
-		ID:         1,
-		Name:       req.Role + " User",
-		Email:      req.Email,
-		Role:       req.Role,
-		Department: "Computer Science",
-		UserCode:   "USR-001",
+	if user.Password != "" && user.Password != req.Password {
+		LogAudit(c, "USER_LOGIN_FAILED", user.Role, user.Name, user.ID, "FAILED", "Invalid password provided")
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid password"})
+		return
 	}
 
-	if req.Role == "admin" {
-		demoUser.Name = "Admin User"
-		demoUser.UserCode = "ADM-001"
-	} else if req.Role == "faculty" {
-		demoUser.Name = "Prof. Sarah Jenkins"
-		demoUser.UserCode = "FAC-101"
-	} else if req.Role == "student" {
-		demoUser.Name = "Alex Johnson"
-		demoUser.UserCode = "STU-2024-001"
-	}
+	LogAudit(c, "USER_LOGIN", user.Role, user.Name, user.ID, "SUCCESS", "User logged in successfully")
 
+	user.Password = "" // Hide password in response
 	c.JSON(http.StatusOK, models.LoginResponse{
 		Success: true,
-		Message: "Login successful (Demo Mode)",
-		User:    &demoUser,
+		Message: "Login successful",
+		User:    &user,
 	})
 }
 
